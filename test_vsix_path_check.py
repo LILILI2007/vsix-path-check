@@ -11,6 +11,29 @@ import vsix_path_check as check
 
 
 class AuditTests(unittest.TestCase):
+    def test_required_runtime(self):
+        self.pack({}, ("extension/out/a.js", b"x"), ("extension/out/empty", b""))
+        required = ["./out/a.js", "out/A.js", "out/empty", "private.js", "a/../out/a.js"]
+        result = check.audit(self.path, required_files=required)
+        self.assertEqual(result["checked"], 5)
+        self.assertEqual(result["findings"], [
+            {"field": "required[1]", "reason": "case-mismatch"},
+            {"field": "required[2]", "reason": "empty"},
+            {"field": "required[3]", "reason": "missing"},
+            {"field": "required[4]", "reason": "nonportable-path"}])
+
+    def test_required_cli(self):
+        self.pack({"snippets": [{"path": "./missing.json"}]})
+        output = io.StringIO()
+        with redirect_stdout(output):
+            status = check.main([str(self.path), "--require-file", "package.json",
+                                 "--require-file", "out/entry.js", "--show-paths", "--json"])
+        self.assertEqual(status, 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["checked"], 3)
+        self.assertEqual([row["path"] for row in report["findings"]],
+                         ["out/entry.js", "./missing.json"])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

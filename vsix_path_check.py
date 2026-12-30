@@ -128,7 +128,7 @@ def assets(doc):
             yield f"{field}.{source}.path", item.get("path")
 
 
-def audit(filename, show_paths=False, theme_assets=False):
+def audit(filename, show_paths=False, theme_assets=False, required_files=()):
     with zipfile.ZipFile(filename) as archive:
         index = defaultdict(list)
         for info in archive.infolist():
@@ -140,23 +140,27 @@ def audit(filename, show_paths=False, theme_assets=False):
         findings = []
         checked = 0
 
-        def inspect(field, path, base=()):
+        def inspect(field, path, base=(), required=False):
             nonlocal checked
             checked += 1
             target, problem = resolve(path, base)
+            if required and isinstance(path, str) and ".." in path.split("/"):
+                problem = "nonportable-path"
             problem = problem or diagnose(target, index)
             if problem:
-                row = {"field": "contributes." + field, "reason": problem}
+                row = {"field": field, "reason": problem}
                 if show_paths and isinstance(path, str):
                     row["path"] = path
                 findings.append(row)
                 return None
             return target
 
+        for i, path in enumerate(required_files):
+            inspect(f"required[{i}]", path, required=True)
         seen = set()
         remaining = 4 * LIMIT
         for field, path in references(doc):
-            target = inspect(field, path)
+            target = inspect("contributes." + field, path)
             if (not theme_assets or not target or target in seen
                     or not field.startswith(("iconThemes[", "productIconThemes["))):
                 continue
@@ -167,20 +171,22 @@ def audit(filename, show_paths=False, theme_assets=False):
                 raise ValueError
             base = target.split("/")[1:-1]
             for subfield, asset in assets(read_json(archive, info)):
-                inspect(field + " -> " + subfield, asset, base)
+                inspect("contributes." + field + " -> " + subfield, asset, base)
         return {"checked": checked, "findings": findings}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vsix")
+    parser.add_argument("--require-file", action="append", default=[], metavar="PATH",
+                        help="check an extension-relative runtime file (repeatable)")
     parser.add_argument("--json", action="store_true", help="emit a JSON object")
     parser.add_argument("--show-paths", action="store_true", help="include declared paths")
     parser.add_argument("--theme-assets", action="store_true",
                         help="inspect icon theme JSON for image and font paths")
     args = parser.parse_args(argv)
     try:
-        report = audit(args.vsix, args.show_paths, args.theme_assets)
+        report = audit(args.vsix, args.show_paths, args.theme_assets, args.require_file)
         status = int(bool(report["findings"]))
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error,
             OverflowError, NotImplementedError):

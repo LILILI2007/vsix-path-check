@@ -40,6 +40,28 @@ rebuild and rerun. Paths are omitted unless you pass `--show-paths`.
   such as a symbolic link or encrypted file.
 - **2** means a usage or input error. For input errors JSON contains an `error` string.
 
+## Check runtime files
+
+An extension can package successfully and then fail on activation because
+a dependency is missing. See [Prisma language-tools #533](https://github.com/prisma/language-tools/issues/533).
+For an extension that loads an external module at runtime, check the exact
+files you expect to ship.
+
+~~~sh
+python vsix_path_check.py candidate.vsix --require-file main.js --require-file node_modules/local-runtime/index.js --json
+~~~
+
+Supply paths relative to extension/ without that prefix. Use forward
+slashes and no parent segments. Each occurrence checks one nonempty
+regular file. Findings use zero-based argument positions such as
+required[1]. Add --show-paths to include filenames.
+
+With vsce 4.1.1 our unbundled fixture passed the command above after
+normal packaging. Packaging it with --no-dependencies omitted the
+module and gave exit 1. For bundled extensions, check the bundle and
+any external files it still needs. This option does not resolve imports,
+infer dependencies or test activation.
+
 ## Scope
 
 Reads `extension/package.json` from the ZIP and checks these
