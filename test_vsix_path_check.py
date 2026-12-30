@@ -11,6 +11,37 @@ import vsix_path_check as check
 
 
 class AuditTests(unittest.TestCase):
+    def test_release_and_target(self):
+        xml = self.manifest('<Identity Id="demo" Publisher="Example" Version="1.2.3"/>')
+        doc = {"publisher": "Example", "name": "demo", "version": "1.2.3"}
+        self.pack(json.dumps(doc).encode(), ("extension.vsixmanifest", xml))
+        status, raw = self.cli("--expect-release", "Example.demo@1.2.3",
+                               "--expect-target", "universal", "--json")
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(raw), {"target": "universal", "checked": 7, "findings": []})
+        status, raw = self.cli("--expect-release", "example.demo@1.2.4", "--json")
+        self.assertEqual(status, 1)
+        self.assertEqual([r["field"] for r in json.loads(raw)["findings"]],
+                         ["package.json.publisher", "Identity.Publisher",
+                          "package.json.version", "Identity.Version"])
+
+    def test_release_drift(self):
+        xml = self.manifest('<Identity Publisher="example" Id="private" Version="1.0.0"/>')
+        doc = {"name": "demo", "version": 1}
+        self.pack(json.dumps(doc).encode(), ("extension.vsixmanifest", xml))
+        status, raw = self.cli("--expect-release", "example.demo@1.0.0", "--json")
+        self.assertEqual(status, 1)
+        self.assertNotIn("private", raw)
+        self.assertEqual([r["field"] for r in json.loads(raw)["findings"]],
+                         ["package.json.publisher", "Identity.Id", "package.json.version"])
+
+    def test_release_input(self):
+        for invalid in ("", "pub.name", "pub.name@v1", "pub.@1", "a.b@1/2", "a.b.c@2"):
+            with self.assertRaises(ValueError):
+                check.release_parts(invalid)
+        self.assertEqual(check.release_parts("org-1.foo_bar@1.0.0-rc.2+3"),
+                         ("org-1", "foo_bar", "1.0.0-rc.2+3"))
+
     def manifest(self, body):
         return ('<PackageManifest xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">'
                 '<Metadata>' + body + '</Metadata></PackageManifest>')

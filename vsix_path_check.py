@@ -121,7 +121,7 @@ def read_json(archive, info):
     return mapping(json.loads(read_metadata(archive, info), object_pairs_hook=unique_object))
 
 
-def target_platform(archive, index):
+def read_identity(archive, index):
     name = "extension.vsixmanifest"
     if diagnose(name, index):
         raise ValueError
@@ -134,10 +134,21 @@ def target_platform(archive, index):
     if root.tag != ns + "PackageManifest" or len(metadata) != 1:
         raise ValueError
     identity, = metadata[0].findall(ns + "Identity")
+    return identity
+
+
+def target_platform(identity):
     target = identity.get("TargetPlatform", "universal")
     if not re.fullmatch("[a-z0-9][a-z0-9-]{0,63}", target):
         raise ValueError
     return target
+
+
+def release_parts(value):
+    match = re.fullmatch(r"([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)@([0-9][A-Za-z0-9.+-]*)", value)
+    if not match:
+        raise ValueError("expected publisher.name@version")
+    return match.groups()
 
 
 def assets(doc):
@@ -154,7 +165,7 @@ def assets(doc):
 
 
 def audit(filename, show_paths=False, theme_assets=False, required_files=(),
-          required_executables=(), expect_target=None):
+          required_executables=(), expect_target=None, expect_release=None):
     with zipfile.ZipFile(filename) as archive:
         index = defaultdict(list)
         for info in archive.infolist():
@@ -205,8 +216,18 @@ def audit(filename, show_paths=False, theme_assets=False, required_files=(),
             for subfield, asset in assets(read_json(archive, info)):
                 inspect("contributes." + field + " -> " + subfield, asset, base)
         report = {"checked": checked, "findings": findings}
+        if expect_target is not None or expect_release is not None:
+            identity = read_identity(archive, index)
+        if expect_release is not None:
+            fields = (("publisher", "Publisher"), ("name", "Id"), ("version", "Version"))
+            for (key, attribute), expected in zip(fields, release_parts(expect_release)):
+                report["checked"] += 2
+                if doc.get(key) != expected:
+                    findings.append({"field": "package.json." + key, "reason": "release-mismatch"})
+                if identity.get(attribute) != expected:
+                    findings.append({"field": "Identity." + attribute, "reason": "release-mismatch"})
         if expect_target is not None:
-            actual = target_platform(archive, index)
+            actual = target_platform(identity)
             report["target"] = actual
             report["checked"] += 1
             if actual != expect_target:
@@ -218,6 +239,8 @@ def audit(filename, show_paths=False, theme_assets=False, required_files=(),
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vsix")
+    parser.add_argument("--expect-release", metavar="PUBLISHER.NAME@VERSION",
+                        help="check exact release identity in both packaged manifests")
     parser.add_argument("--expect-target", help="require an exact VSIX platform or universal")
     parser.add_argument("--require-executable", action="append", default=[], metavar="PATH",
                         help="require a runtime file with Unix owner execute permission (repeatable)")
@@ -228,11 +251,16 @@ def main(argv=None):
     parser.add_argument("--theme-assets", action="store_true",
                         help="inspect icon theme JSON for image and font paths")
     args = parser.parse_args(argv)
+    if args.expect_release is not None:
+        try:
+            release_parts(args.expect_release)
+        except ValueError as error:
+            parser.error(str(error))
     if args.expect_target is not None and not re.fullmatch("[a-z0-9][a-z0-9-]{0,63}", args.expect_target):
         parser.error("expected a lowercase platform name such as linux-x64 or universal")
     try:
         report = audit(args.vsix, args.show_paths, args.theme_assets, args.require_file,
-                       args.require_executable, args.expect_target)
+                       args.require_executable, args.expect_target, args.expect_release)
         status = int(bool(report["findings"]))
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error,
             OverflowError, NotImplementedError, ET.ParseError):

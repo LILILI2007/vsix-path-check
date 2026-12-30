@@ -87,6 +87,30 @@ to an interpreter. This check only reads ZIP metadata. Test installation
 and launch on the target OS to catch architecture, interpreter, mount
 or installation permission issues.
 
+## Check a release against the intended extension and version
+
+Pass the identity expected by the release job, independently of the file
+you downloaded. For example, to catch a stale candidate under the same
+filename, use the version from the release tag without its leading v.
+
+~~~sh
+python vsix_path_check.py candidate.vsix --expect-release example.demo@1.2.3 --expect-target linux-x64 --json
+~~~
+
+The release check compares publisher, name and version in the packaged
+extension/package.json and Publisher, Id and Version in the XML Identity.
+This adds six exact, case-sensitive comparisons. Missing or different
+values give exit 1 and a release-mismatch finding for each affected field.
+For example, package.json.version and Identity.Version both failed when
+we supplied a 1.2.2 build in place of 1.2.3. Values are omitted from
+these diagnostics. Rebuild from the intended checkout and check again.
+
+Use letters (ASCII), digits, underscores or hyphens in each identifier.
+Start the version with a digit. Letters, digits, dots, plus signs and
+hyphens can follow. This compares literal labels without validating
+semantic versions, signatures or the origin of the package. The same
+XML requirements as the platform check below apply.
+
 ## Verify the selected release artifact
 
 When a release job downloads or renames a VSIX, check its embedded target
