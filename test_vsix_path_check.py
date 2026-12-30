@@ -1,0 +1,112 @@
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+import vsix_path_check as check
+
+
+class AuditTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "test file.vsix"
+
+    def pack(self, contributions, *files):
+        with zipfile.ZipFile(self.path, "w", zipfile.ZIP_DEFLATED) as z:
+            if contributions is not None:
+                raw = (contributions if isinstance(contributions, bytes)
+                       else json.dumps({"contributes": contributions}))
+                z.writestr("extension/package.json", raw)
+            for name, content in files:
+                z.writestr(name, content)
+
+    def cli(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = check.main([str(self.path), *args])
+        return code, out.getvalue()
+
+    def test_missing(self):
+        self.pack({"snippets": [{"path": "./private.json"}]}, ("private.json", "x"))
+        code, text = self.cli("--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(text), {"checked": 1, "findings": [
+            {"field": "contributes.snippets[0].path", "reason": "missing"}]})
+
+    def test_multiple(self):
+        data = {name: [{"path": "./dir/./x"}] for name in check.PATH_GROUPS}
+        data.update(languages=[dict(configuration="dir/x", icon=dict(light="dir/x", dark="dir/x"))],
+                    commands={"icon": "dir/x"}, viewsContainers={"panel": [{"icon": "dir/x"}]},
+                    jsonValidation=[dict(url="./dir/x"), dict(url="https://example.org/x")])
+        self.pack(data, ("extension/dir/x", "data"))
+        self.assertEqual(check.audit(self.path), {"checked": 11, "findings": []})
+
+    def test_no_paths(self):
+        self.pack({"commands": [{"icon": "$(rocket)"}, {}]})
+        self.assertEqual(self.cli(), (0, "Checked 0 references, 0 findings\n"))
+
+    def test_unsafe(self):
+        for path in ("../x", "./../x", "C:/x", "a\\b", "/x", "a//b", "x/", "\x00x"):
+            with self.subTest(path=path):
+                self.pack({"grammars": [{"path": path}]})
+                self.assertIn("nonportable-path", self.cli()[1])
+
+    def test_bad_values(self):
+        for path in (1, None, "", [], {}):
+            self.pack({"themes": [{"path": path}]})
+            self.assertIn("invalid-path", self.cli()[1])
+
+    def test_duplicate(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            for other in ("x", "X"):
+                self.pack({"commands": {"icon": "x"}}, ("extension/x", "x"),
+                          ("extension/" + other, "y"))
+                self.assertIn("ambiguous", self.cli()[1])
+
+    def test_case(self):
+        self.pack({"languages": [{"configuration": "X"}]}, ("extension/x", "data"))
+        self.assertIn("case-mismatch", self.cli()[1])
+
+    def test_empty(self):
+        self.pack({"jsonValidation": {"url": "./x"}}, ("extension/x", ""))
+        self.assertIn("empty", self.cli()[1])
+
+    def test_link(self):
+        link = zipfile.ZipInfo("extension/i")
+        link.external_attr = 0o120777 << 16
+        self.pack({"commands": [{"icon": "i"}]}, (link, "target"))
+        self.assertIn("unsupported-entry", self.cli()[1])
+
+    def test_escape(self):
+        self.pack({"commands": [{"icon": "file\n\u001b"}]})
+        self.assertIn(r'"file\n\u001b"', self.cli("--show-paths")[1])
+        self.assertNotIn("file", self.cli()[1])
+
+    def test_bad_manifest(self):
+        for data in (None, b"[]", b"{", b"\xff", b'{"a":1,"a":2}', b" " * check.LIMIT + b"{}",
+                     {"grammars": {}}, {"commands": [1]}):
+            self.pack(data)
+            self.assertEqual(self.cli("--json")[0], 2)
+
+    def test_manifest_collision(self):
+        self.pack({}, ("extension/Package.json", "{}"))
+        self.assertEqual(self.cli()[0], 2)
+
+    def test_bom(self):
+        self.pack(b"\xef\xbb\xbf{}")
+        self.assertEqual(self.cli()[0], 0)
+
+    def test_unreadable(self):
+        self.assertEqual(self.cli()[0], 2)
+        self.path.write_bytes(b"not zip")
+        self.assertEqual(self.cli()[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
