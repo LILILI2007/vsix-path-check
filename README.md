@@ -58,11 +58,32 @@ Python case folding. These are portability checks, not a host emulator.
 
 No extraction, network requests or extension execution. The manifest must be
 unique UTF-8 JSON (optional BOM, unique keys), stored or deflated, up to 4 MiB.
-Only ZIP metadata is checked for referenced assets. This does not validate
+By default only ZIP metadata is checked for referenced assets. This does not validate
 their contents, nested theme resources, runtime lookups, main/browser entry
 points, signatures or the full VSIX schema. Use resource limits for untrusted
 inputs since ZIP directories and JSON take memory. Smoke-test in an isolated
 VS Code profile before release.
+
+## Check nested icons and fonts
+
+```sh
+python vsix_path_check.py candidate.vsix --theme-assets --json
+```
+
+Use this when a theme JSON ships but its SVG, PNG or font files may have
+been filtered out. Follows each distinct file or product icon theme once,
+checking every iconDefinitions entry with an iconPath and every fonts
+src path. Paths resolve from the theme directory. For example,
+`dist/theme.json` can reference `../icons/git.svg` inside the extension.
+Attempts to climb above the root are flagged.
+
+A field ending in `-> iconDefinitions[0].iconPath` points to the first
+definition in JSON order (zero based). Use --show-paths locally to see
+the declared path. The count includes nested references, even for unused
+definitions. Only packaged files are visible, so generated-at-runtime
+assets can produce findings. The same JSON limits apply to each theme,
+with a combined 16 MiB theme budget. JSON comments and trailing commas
+are unsupported and give exit 2. The default check skips theme contents.
 
 ## Development
 

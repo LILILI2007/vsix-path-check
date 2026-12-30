@@ -70,14 +70,25 @@ def regular(info):
             and not info.flag_bits & 1 and mode in (0, stat.S_IFREG))
 
 
-def diagnose(path, index):
+def resolve(path, base):
     if not isinstance(path, str) or not path.strip():
-        return "invalid-path"
+        return None, "invalid-path"
     parts = path.split("/")
     if (any(ch in path for ch in ("\\", ":", "\0"))
-            or any(part in ("", "..") for part in parts) or parts[-1] == "."):
-        return "nonportable-path"
-    target = "extension/" + "/".join(p for p in parts if p != ".")
+            or "" in parts or parts[-1] in (".", "..")):
+        return None, "nonportable-path"
+    folders = list(base)
+    for part in parts:
+        if part == "..":
+            if not folders:
+                return None, "nonportable-path"
+            folders.pop()
+        elif part != ".":
+            folders.append(part)
+    return "extension/" + "/".join(folders), None
+
+
+def diagnose(target, index):
     matches = index.get(target.casefold(), [])
     if not matches:
         return "missing"
@@ -93,31 +104,67 @@ def diagnose(path, index):
     return None
 
 
-def audit(filename, show_paths=False):
+def read_json(archive, info):
+    if (info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+            or not regular(info) or info.file_size > LIMIT):
+        raise ValueError
+    with archive.open(info) as stream:
+        data = stream.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError
+    return mapping(json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object))
+
+
+def assets(doc):
+    definitions = mapping(doc.get("iconDefinitions", {}))
+    for i, value in enumerate(definitions.values()):
+        if "iconPath" in mapping(value):
+            yield f"iconDefinitions[{i}].iconPath", value["iconPath"]
+    for field, font in entries(doc, "fonts"):
+        for source, item in entries(font, "src"):
+            yield f"{field}.{source}.path", item.get("path")
+
+
+def audit(filename, show_paths=False, theme_assets=False):
     with zipfile.ZipFile(filename) as archive:
         index = defaultdict(list)
         for info in archive.infolist():
             index[info.filename.casefold()].append(info)
         manifest = index["extension/package.json"]
-        if (len(manifest) != 1 or manifest[0].filename != "extension/package.json"
-                or manifest[0].compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                or not regular(manifest[0]) or manifest[0].file_size > LIMIT):
+        if len(manifest) != 1 or manifest[0].filename != "extension/package.json":
             raise ValueError
-        with archive.open(manifest[0]) as stream:
-            data = stream.read(LIMIT + 1)
-        if len(data) > LIMIT:
-            raise ValueError
-        doc = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object)
+        doc = read_json(archive, manifest[0])
         findings = []
         checked = 0
-        for field, path in references(doc):
+
+        def inspect(field, path, base=()):
+            nonlocal checked
             checked += 1
-            problem = diagnose(path, index)
+            target, problem = resolve(path, base)
+            problem = problem or diagnose(target, index)
             if problem:
                 row = {"field": "contributes." + field, "reason": problem}
                 if show_paths and isinstance(path, str):
                     row["path"] = path
                 findings.append(row)
+                return None
+            return target
+
+        seen = set()
+        remaining = 4 * LIMIT
+        for field, path in references(doc):
+            target = inspect(field, path)
+            if (not theme_assets or not target or target in seen
+                    or not field.startswith(("iconThemes[", "productIconThemes["))):
+                continue
+            seen.add(target)
+            info = index[target.casefold()][0]
+            remaining -= info.file_size
+            if remaining < 0:
+                raise ValueError
+            base = target.split("/")[1:-1]
+            for subfield, asset in assets(read_json(archive, info)):
+                inspect(field + " -> " + subfield, asset, base)
         return {"checked": checked, "findings": findings}
 
 
@@ -126,13 +173,15 @@ def main(argv=None):
     parser.add_argument("vsix")
     parser.add_argument("--json", action="store_true", help="emit a JSON object")
     parser.add_argument("--show-paths", action="store_true", help="include declared paths")
+    parser.add_argument("--theme-assets", action="store_true",
+                        help="inspect icon theme JSON for image and font paths")
     args = parser.parse_args(argv)
     try:
-        report = audit(args.vsix, args.show_paths)
+        report = audit(args.vsix, args.show_paths, args.theme_assets)
         status = int(bool(report["findings"]))
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error,
             OverflowError, NotImplementedError):
-        report = {"error": "Cannot read VSIX or supported manifest structure"}
+        report = {"error": "Cannot read VSIX or supported JSON structure"}
         status = 2
     if args.json:
         print(json.dumps(report))

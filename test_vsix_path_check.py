@@ -102,6 +102,45 @@ class AuditTests(unittest.TestCase):
         self.pack(b"\xef\xbb\xbf{}")
         self.assertEqual(self.cli()[0], 0)
 
+    def theme(self, data, *files):
+        self.pack({"iconThemes": [{"path": "./dir/t.json"}]},
+                  ("extension/dir/t.json", json.dumps(data)), *files)
+
+    def test_theme_relative(self):
+        self.theme({"iconDefinitions": {"x": {"iconPath": "./../icons/git.svg"}}},
+                   ("extension/icons/git.svg", "image"))
+        self.assertEqual(self.cli("--theme-assets"), (0, "Checked 2 references, 0 findings\n"))
+
+    def test_theme_escape(self):
+        self.theme({"iconDefinitions": {"x": {"iconPath": "../../git.svg"}}},
+                   ("git.svg", "outside"))
+        self.assertIn("nonportable-path", self.cli("--theme-assets")[1])
+
+    def test_theme_redacted(self):
+        self.theme({"iconDefinitions": {"secret": {"iconPath": "private.svg"}}})
+        self.assertEqual(self.cli()[0], 0)
+        code, text = self.cli("--theme-assets")
+        self.assertEqual(code, 1)
+        self.assertNotIn("secret", text)
+        self.assertNotIn("private", text)
+        self.assertIn("iconDefinitions[0].iconPath missing", text)
+
+    def test_font(self):
+        self.pack({"productIconThemes": [{"path": "theme"}, {"path": "./theme"}]},
+                  ("extension/theme", '{"fonts":[{"src":[{"path":"a"},{"path":"b"}]}]}'),
+                  ("extension/a", "a"), ("extension/B", "b"))
+        _, text = self.cli("--theme-assets")
+        self.assertIn("fonts[0].src[1].path case-mismatch", text)
+        self.assertIn("Checked 4 references, 1 findings", text)
+
+    def test_bad_theme(self):
+        self.theme({"iconDefinitions": []})
+        self.assertEqual(self.cli("--theme-assets")[0], 2)
+
+    def test_missing_theme(self):
+        self.pack({"iconThemes": [{"path": "missing.json"}]})
+        self.assertEqual(self.cli("--theme-assets")[0], 1)
+
     def test_unreadable(self):
         self.assertEqual(self.cli()[0], 2)
         self.path.write_bytes(b"not zip")
