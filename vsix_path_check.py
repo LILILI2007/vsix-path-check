@@ -2,7 +2,9 @@
 import argparse
 from collections import defaultdict
 import json
+import re
 import stat
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
@@ -104,7 +106,7 @@ def diagnose(target, index):
     return None
 
 
-def read_json(archive, info):
+def read_metadata(archive, info):
     if (info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
             or not regular(info) or info.file_size > LIMIT):
         raise ValueError
@@ -112,7 +114,30 @@ def read_json(archive, info):
         data = stream.read(LIMIT + 1)
     if len(data) > LIMIT:
         raise ValueError
-    return mapping(json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_object))
+    return data.decode("utf-8-sig")
+
+
+def read_json(archive, info):
+    return mapping(json.loads(read_metadata(archive, info), object_pairs_hook=unique_object))
+
+
+def target_platform(archive, index):
+    name = "extension.vsixmanifest"
+    if diagnose(name, index):
+        raise ValueError
+    text = read_metadata(archive, index[name][0])
+    if "<!DOCTYPE" in text or "\0" in text:
+        raise ValueError
+    root = ET.fromstring(text)
+    ns = "{http://schemas.microsoft.com/developer/vsx-schema/2011}"
+    metadata = root.findall(ns + "Metadata")
+    if root.tag != ns + "PackageManifest" or len(metadata) != 1:
+        raise ValueError
+    identity, = metadata[0].findall(ns + "Identity")
+    target = identity.get("TargetPlatform", "universal")
+    if not re.fullmatch("[a-z0-9][a-z0-9-]{0,63}", target):
+        raise ValueError
+    return target
 
 
 def assets(doc):
@@ -129,7 +154,7 @@ def assets(doc):
 
 
 def audit(filename, show_paths=False, theme_assets=False, required_files=(),
-          required_executables=()):
+          required_executables=(), expect_target=None):
     with zipfile.ZipFile(filename) as archive:
         index = defaultdict(list)
         for info in archive.infolist():
@@ -179,12 +204,21 @@ def audit(filename, show_paths=False, theme_assets=False, required_files=(),
             base = target.split("/")[1:-1]
             for subfield, asset in assets(read_json(archive, info)):
                 inspect("contributes." + field + " -> " + subfield, asset, base)
-        return {"checked": checked, "findings": findings}
+        report = {"checked": checked, "findings": findings}
+        if expect_target is not None:
+            actual = target_platform(archive, index)
+            report["target"] = actual
+            report["checked"] += 1
+            if actual != expect_target:
+                findings.append({"field": "Identity.TargetPlatform", "reason": "target-mismatch",
+                                 "expected": expect_target, "actual": actual})
+        return report
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vsix")
+    parser.add_argument("--expect-target", help="require an exact VSIX platform or universal")
     parser.add_argument("--require-executable", action="append", default=[], metavar="PATH",
                         help="require a runtime file with Unix owner execute permission (repeatable)")
     parser.add_argument("--require-file", action="append", default=[], metavar="PATH",
@@ -194,13 +228,15 @@ def main(argv=None):
     parser.add_argument("--theme-assets", action="store_true",
                         help="inspect icon theme JSON for image and font paths")
     args = parser.parse_args(argv)
+    if args.expect_target is not None and not re.fullmatch("[a-z0-9][a-z0-9-]{0,63}", args.expect_target):
+        parser.error("expected a lowercase platform name such as linux-x64 or universal")
     try:
         report = audit(args.vsix, args.show_paths, args.theme_assets, args.require_file,
-                       args.require_executable)
+                       args.require_executable, args.expect_target)
         status = int(bool(report["findings"]))
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error,
-            OverflowError, NotImplementedError):
-        report = {"error": "Cannot read VSIX or supported JSON structure"}
+            OverflowError, NotImplementedError, ET.ParseError):
+        report = {"error": "Cannot read VSIX or supported metadata structure"}
         status = 2
     if args.json:
         print(json.dumps(report))
@@ -209,6 +245,8 @@ def main(argv=None):
     else:
         for row in report["findings"]:
             detail = " " + json.dumps(row["path"]) if "path" in row else ""
+            if "expected" in row:
+                detail = f" expected {row['expected']}, got {row['actual']}"
             print(row["field"], row["reason"] + detail)
         print(f"Checked {report['checked']} references, {len(report['findings'])} findings")
     return status

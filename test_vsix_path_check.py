@@ -11,6 +11,42 @@ import vsix_path_check as check
 
 
 class AuditTests(unittest.TestCase):
+    def manifest(self, body):
+        return ('<PackageManifest xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">'
+                '<Metadata>' + body + '</Metadata></PackageManifest>')
+
+    def test_target(self):
+        self.pack({}, ("extension.vsixmanifest", self.manifest('<Identity TargetPlatform="linux-arm64"/>')))
+        self.assertEqual(self.cli("--expect-target", "linux-arm64")[0], 0)
+        status, text = self.cli("--expect-target", "linux-x64")
+        self.assertEqual(status, 1)
+        self.assertIn("expected linux-x64, got linux-arm64", text)
+
+    def test_universal(self):
+        self.pack({}, ("extension.vsixmanifest", self.manifest("<Identity/>")))
+        self.assertEqual(self.cli("--expect-target", "universal")[0], 0)
+        status, raw = self.cli("--expect-target", "web", "--json")
+        self.assertEqual(status, 1)
+        self.assertEqual(json.loads(raw), {"checked": 1, "target": "universal", "findings": [
+            {"field": "Identity.TargetPlatform", "reason": "target-mismatch",
+             "actual": "universal", "expected": "web"}]})
+
+    def test_bad_target_metadata_is_opt_in(self):
+        for text in ("<", "<PackageManifest/>", self.manifest("<Identity/><Identity/>"),
+                     self.manifest('<Identity TargetPlatform=""/>'),
+                     "<!DOCTYPE PackageManifest>" + self.manifest("<Identity/>"),
+                     self.manifest("<Identity/>").encode("utf-16")):
+            self.pack({}, ("extension.vsixmanifest", text))
+            self.assertEqual(self.cli()[0], 0)
+            self.assertEqual(self.cli("--expect-target", "web")[0], 2)
+
+    def test_ambiguous_manifest(self):
+        self.pack({})
+        self.assertEqual(self.cli("--expect-target", "web")[0], 2)
+        xml = self.manifest("<Identity/>")
+        self.pack({}, ("extension.vsixmanifest", xml), ("Extension.vsixmanifest", xml))
+        self.assertEqual(self.cli("--expect-target", "universal")[0], 2)
+
     def test_executable_modes(self):
         self.pack({})
         names = []

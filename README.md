@@ -87,6 +87,28 @@ to an interpreter. This check only reads ZIP metadata. Test installation
 and launch on the target OS to catch architecture, interpreter, mount
 or installation permission issues.
 
+## Verify the selected release artifact
+
+When a release job downloads or renames a VSIX, check its embedded target
+before installation. A universal package can ship a helper that fails on
+the intended platform ([sqlite-viewer #98](https://github.com/qwtel/sqlite-viewer-vscode/issues/98)).
+
+~~~sh
+python vsix_path_check.py candidate.vsix --expect-target linux-x64 --json
+~~~
+
+This adds one check and reports the declared target in the JSON target
+field. A different value gives target-mismatch and exit 1. Matching is
+exact. Use universal for a VSIX built without a target. Use web for a
+web target. This checks the label only. Verify the bundled machine code
+and smoke-test the extension separately.
+
+This option requires a unique extension.vsixmanifest in the ZIP root,
+using the VSIX 2011 namespace and a single Metadata/Identity element.
+An absent TargetPlatform attribute means universal. The XML must be
+UTF-8, stored or deflated, at most 4 MiB and free of DOCTYPE declarations.
+Missing or unsupported metadata gives exit 2.
+
 ## Scope
 
 Reads `extension/package.json` from the ZIP and checks these
