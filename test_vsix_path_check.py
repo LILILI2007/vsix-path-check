@@ -11,6 +11,37 @@ import vsix_path_check as check
 
 
 class AuditTests(unittest.TestCase):
+    def test_executable_modes(self):
+        self.pack({})
+        names = []
+        with zipfile.ZipFile(self.path, "a") as archive:
+            for mode in (0o100755, 0o700, 0o100644, 0o655, 0, 0o120777):
+                names.append(f"bin/{mode:o}")
+                info = zipfile.ZipInfo("extension/" + names[-1])
+                info.create_system = 0
+                info.external_attr = (mode << 16) | 32
+                archive.writestr(info, b"fixture")
+        result = check.audit(self.path, required_executables=names)
+        self.assertEqual(result["checked"], 6)
+        self.assertEqual(result["findings"], [
+            {"field": f"executable[{i}]", "reason": "missing-owner-execute"}
+            for i in (2, 3, 4)
+        ] + [{"field": "executable[5]", "reason": "unsupported-entry"}])
+
+    def test_executable_cli(self):
+        self.pack({}, ("extension/bin/tool", b"data"), ("extension/bin/empty", b""))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            args = [str(self.path), "--json", "--show-paths", "--require-file", "bin/tool"]
+            for path in ["bin/Tool", "bin/empty", "../tool", "missing"]:
+                args.extend(["--require-executable", path])
+            self.assertEqual(check.main(args), 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["checked"], 5)
+        self.assertEqual([r["reason"] for r in report["findings"]],
+                         ["case-mismatch", "empty", "nonportable-path", "missing"])
+        self.assertEqual(report["findings"][0]["path"], "bin/Tool")
+
     def test_required_runtime(self):
         self.pack({}, ("extension/out/a.js", b"x"), ("extension/out/empty", b""))
         required = ["./out/a.js", "out/A.js", "out/empty", "private.js", "a/../out/a.js"]

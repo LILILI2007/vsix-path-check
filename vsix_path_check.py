@@ -128,7 +128,8 @@ def assets(doc):
             yield f"{field}.{source}.path", item.get("path")
 
 
-def audit(filename, show_paths=False, theme_assets=False, required_files=()):
+def audit(filename, show_paths=False, theme_assets=False, required_files=(),
+          required_executables=()):
     with zipfile.ZipFile(filename) as archive:
         index = defaultdict(list)
         for info in archive.infolist():
@@ -140,13 +141,17 @@ def audit(filename, show_paths=False, theme_assets=False, required_files=()):
         findings = []
         checked = 0
 
-        def inspect(field, path, base=(), required=False):
+        def inspect(field, path, base=(), required=False, executable=False):
             nonlocal checked
             checked += 1
             target, problem = resolve(path, base)
             if required and isinstance(path, str) and ".." in path.split("/"):
                 problem = "nonportable-path"
             problem = problem or diagnose(target, index)
+            if executable and not problem:
+                mode = index[target.casefold()][0].external_attr >> 16
+                if not mode & stat.S_IXUSR:
+                    problem = "missing-owner-execute"
             if problem:
                 row = {"field": field, "reason": problem}
                 if show_paths and isinstance(path, str):
@@ -157,6 +162,8 @@ def audit(filename, show_paths=False, theme_assets=False, required_files=()):
 
         for i, path in enumerate(required_files):
             inspect(f"required[{i}]", path, required=True)
+        for i, path in enumerate(required_executables):
+            inspect(f"executable[{i}]", path, required=True, executable=True)
         seen = set()
         remaining = 4 * LIMIT
         for field, path in references(doc):
@@ -178,6 +185,8 @@ def audit(filename, show_paths=False, theme_assets=False, required_files=()):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vsix")
+    parser.add_argument("--require-executable", action="append", default=[], metavar="PATH",
+                        help="require a runtime file with Unix owner execute permission (repeatable)")
     parser.add_argument("--require-file", action="append", default=[], metavar="PATH",
                         help="check an extension-relative runtime file (repeatable)")
     parser.add_argument("--json", action="store_true", help="emit a JSON object")
@@ -186,7 +195,8 @@ def main(argv=None):
                         help="inspect icon theme JSON for image and font paths")
     args = parser.parse_args(argv)
     try:
-        report = audit(args.vsix, args.show_paths, args.theme_assets, args.require_file)
+        report = audit(args.vsix, args.show_paths, args.theme_assets, args.require_file,
+                       args.require_executable)
         status = int(bool(report["findings"]))
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error,
             OverflowError, NotImplementedError):

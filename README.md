@@ -62,6 +62,31 @@ module and gave exit 1. For bundled extensions, check the bundle and
 any external files it still needs. This option does not resolve imports,
 infer dependencies or test activation.
 
+## Check Unix launch permissions
+
+An installed helper can exist and still fail to launch with EACCES
+([SQF.VSC #1](https://github.com/ffredyk/SQF.VSC/issues/1)).
+For programs launched directly on Linux or macOS, repeat this option
+for each extension-relative path.
+
+~~~sh
+python vsix_path_check.py candidate.vsix --require-executable bin/tool --show-paths --json
+~~~
+
+This includes the runtime file checks above. A file without the Unix
+owner execute bit gives exit 1 and missing-owner-execute under
+executable[0] for the first argument. Missing mode metadata also fails.
+[VS Code's ZIP reader](https://github.com/microsoft/vscode/blob/main/src/vs/base/node/zip.ts)
+reads the upper 16 bits of the external attributes and falls back to
+0644 when they are zero.
+
+In a Windows test, vsce 4.1.1 packed a shell script with mode 0666.
+On a Unix build host, run chmod u+x bin/tool before packaging, then
+recheck the final VSIX. Use --require-file for scripts passed explicitly
+to an interpreter. This check only reads ZIP metadata. Test installation
+and launch on the target OS to catch architecture, interpreter, mount
+or installation permission issues.
+
 ## Scope
 
 Reads `extension/package.json` from the ZIP and checks these
