@@ -72,10 +72,12 @@ python vsix_path_check.py candidate.vsix --theme-assets --json
 
 Use this when a theme JSON ships but its SVG, PNG or font files may have
 been filtered out. Follows each distinct file or product icon theme once,
-checking every iconDefinitions entry with an iconPath and every fonts
+checking every iconDefinitions entry for iconPath and iconMaskPath, and every fonts
 src path. Paths resolve from the theme directory. For example,
 `dist/theme.json` can reference `../icons/git.svg` inside the extension.
-Attempts to climb above the root are flagged.
+Attempts to climb above the root are flagged. Empty image and mask
+strings are ignored as placeholders. Both paths are checked when present,
+even if the current rendering mode uses only one.
 
 A field ending in `-> iconDefinitions[0].iconPath` points to the first
 definition in JSON order (zero based). Use --show-paths locally to see

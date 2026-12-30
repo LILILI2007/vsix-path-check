@@ -111,6 +111,26 @@ class AuditTests(unittest.TestCase):
                    ("extension/icons/git.svg", "image"))
         self.assertEqual(self.cli("--theme-assets"), (0, "Checked 2 references, 0 findings\n"))
 
+    def test_empty_placeholders(self):
+        self.theme({"iconDefinitions": {"x": {"iconPath": "", "iconMaskPath": ""}}})
+        self.assertEqual(self.cli("--theme-assets"), (0, "Checked 1 references, 0 findings\n"))
+
+    def test_mask_only(self):
+        self.theme({"iconDefinitions": {"x": {"iconPath": "", "iconMaskPath": "x.svg"}}})
+        code, text = self.cli("--theme-assets")
+        self.assertEqual(code, 1)
+        self.assertIn("iconMaskPath missing", text)
+        self.assertNotIn("invalid-path", text)
+
+    def test_dual_images(self):
+        self.theme({"iconDefinitions": {"x": {"iconPath": "a", "iconMaskPath": "b"}}},
+                   ("extension/dir/a", "a"), ("extension/dir/b", "b"))
+        self.assertEqual(self.cli("--theme-assets"), (0, "Checked 3 references, 0 findings\n"))
+
+    def test_whitespace_path(self):
+        self.theme({"iconDefinitions": {"x": {"iconPath": " "}}})
+        self.assertIn("invalid-path", self.cli("--theme-assets")[1])
+
     def test_theme_escape(self):
         self.theme({"iconDefinitions": {"x": {"iconPath": "../../git.svg"}}},
                    ("git.svg", "outside"))

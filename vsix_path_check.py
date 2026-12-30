@@ -118,8 +118,11 @@ def read_json(archive, info):
 def assets(doc):
     definitions = mapping(doc.get("iconDefinitions", {}))
     for i, value in enumerate(definitions.values()):
-        if "iconPath" in mapping(value):
-            yield f"iconDefinitions[{i}].iconPath", value["iconPath"]
+        definition = mapping(value)
+        for key in ("iconPath", "iconMaskPath"):
+            # Some themes use empty strings for absent light variants.
+            if key in definition and definition[key] != "":
+                yield f"iconDefinitions[{i}].{key}", definition[key]
     for field, font in entries(doc, "fonts"):
         for source, item in entries(font, "src"):
             yield f"{field}.{source}.path", item.get("path")
